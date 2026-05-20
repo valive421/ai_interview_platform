@@ -13,6 +13,7 @@ from .gemini_client import (
 )
 from .resume_parser import ResumeParsingError, extract_resume_text_from_upload
 from .session_store import InterviewSession, session_store
+from .voice import VoiceGenerationError, generate_question_audio
 
 
 @api_view(["GET"])
@@ -72,12 +73,25 @@ def start_interview(request):
         topics=topics,
         questions=questions,
     )
+
+    try:
+        session.question_audio_urls = generate_question_audio(session_id, questions)
+    except VoiceGenerationError as exc:
+        return Response(
+            {
+                "error": "Failed to generate question audio from Gemini text.",
+                "details": str(exc),
+            },
+            status=status.HTTP_502_BAD_GATEWAY,
+        )
+
     session_store.create(session)
 
     return Response(
         {
             "session_id": session_id,
             "question": questions[0],
+            "question_audio_url": session.question_audio_urls[0] if session.question_audio_urls else None,
             "question_index": 1,
             "total_questions": len(questions),
             "topics": topics,
@@ -117,6 +131,9 @@ def answer(request):
             {
                 "done": False,
                 "question": session.questions[session.current_index],
+                "question_audio_url": session.question_audio_urls[session.current_index]
+                if session.current_index < len(session.question_audio_urls)
+                else None,
                 "question_index": session.current_index + 1,
                 "total_questions": len(session.questions),
             }

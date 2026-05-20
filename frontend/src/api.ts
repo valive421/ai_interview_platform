@@ -1,6 +1,7 @@
 export type StartInterviewResponse = {
   session_id: string;
   question: string;
+  question_audio_url?: string | null;
   question_index: number;
   total_questions: number;
   topics: string[];
@@ -9,6 +10,7 @@ export type StartInterviewResponse = {
 export type AnswerResponse = {
   done: boolean;
   question?: string;
+  question_audio_url?: string | null;
   question_index?: number;
   total_questions?: number;
   feedback?: string;
@@ -18,6 +20,13 @@ export type AnswerResponse = {
 
 const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
+
+export function resolveApiUrl(path?: string | null): string {
+  if (!path) return "";
+  if (/^https?:\/\//i.test(path)) return path;
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  return `${API_BASE_URL}${normalizedPath}`;
+}
 
 async function parseResponse<T>(response: Response): Promise<T> {
   const contentType = response.headers.get("content-type") ?? "";

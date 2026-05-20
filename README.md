@@ -30,6 +30,7 @@ Response body:
 {
   "session_id": "uuid",
   "question": "First interview question",
+  "question_audio_url": "/media/interview_audio/session/question_1.mp3",
   "question_index": 1,
   "total_questions": 5,
   "topics": ["Python", "Django", "REST"]
@@ -50,6 +51,7 @@ Response body (next question):
 {
   "done": false,
   "question": "Next question",
+  "question_audio_url": "/media/interview_audio/session/question_2.mp3",
   "question_index": 2,
   "total_questions": 5
 }
@@ -70,7 +72,7 @@ Response body (finished):
 ### Backend (`backend/.env`)
 Copy from `backend/.env.example`:
 - `GEMINI_API_KEY`: Required Gemini API key
-- `GEMINI_MODEL`: Gemini model name (default: `gemini-1.5-flash`)
+- `GEMINI_MODEL`: Gemini model name (default: `gemini-2.5-flash`)
 - `DJANGO_SECRET_KEY`: Django secret key
 - `DJANGO_DEBUG`: `True` or `False`
 - `ALLOWED_HOSTS`: comma-separated hosts
@@ -109,3 +111,4 @@ Open `http://localhost:5173`.
 - Interview session data is stored in-memory, so server restart clears active sessions.
 - Interview generation and final feedback rely entirely on Gemini responses (no local fallback question or feedback templates).
 - Resume input supports pasted text plus `.txt` and `.pdf` uploads.
+- Question audio is generated in the backend as MP3 files and served from Django's `/media/` path.

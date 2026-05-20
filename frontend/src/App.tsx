@@ -1,5 +1,10 @@
 import { ChangeEvent, FormEvent, useMemo, useState } from "react";
-import { startInterview, startInterviewWithFile, submitAnswer } from "./api";
+import {
+  resolveApiUrl,
+  startInterview,
+  startInterviewWithFile,
+  submitAnswer,
+} from "./api";
 
 type Stage = "resume" | "interview" | "feedback";
 
@@ -17,61 +22,52 @@ type FeedbackSection = {
 };
 
 function parseFeedback(feedbackText: string): FeedbackSection {
-  const extractBlock = (title: string, nextTitles: string[]) => {
-    const pattern = new RegExp(
-      `\\*\\*${title}\\*\\*[\\s\\S]*?(?=\\n\\*\\*(${nextTitles.join("|")})\\*\\*|$)`,
-      "i"
-    );
-    const match = feedbackText.match(pattern);
-    return match?.[0] ?? "";
+  const sections = {
+    strengths: [] as string[],
+    gaps: [] as string[],
+    depthAssessment: [] as string[],
+    rating: [] as string[],
+    verdict: [] as string[],
   };
 
-    const sections = {
-      strengths: [] as string[],
-      gaps: [] as string[],
-      depthAssessment: [] as string[],
-      rating: [] as string[],
-      verdict: [] as string[],
-    };
+  const headingMatchers: Array<{
+    test: (line: string) => boolean;
+    key: keyof typeof sections;
+  }> = [
+    { test: (line) => /1\)\s*Strengths/i.test(line), key: "strengths" },
+    { test: (line) => /2\)\s*Gaps and Risks/i.test(line), key: "gaps" },
+    { test: (line) => /3\)\s*Technical Depth Assessment/i.test(line), key: "depthAssessment" },
+    { test: (line) => /4\)\s*Rating/i.test(line), key: "rating" },
+    { test: (line) => /5\)\s*Final Verdict/i.test(line), key: "verdict" },
+  ];
 
-    const headingMatchers: Array<{
-      test: (line: string) => boolean;
-      key: keyof typeof sections;
-    }> = [
-      { test: (line) => /1\)\s*Strengths/i.test(line), key: "strengths" },
-      { test: (line) => /2\)\s*Gaps and Risks/i.test(line), key: "gaps" },
-      { test: (line) => /3\)\s*Technical Depth Assessment/i.test(line), key: "depthAssessment" },
-      { test: (line) => /4\)\s*Rating/i.test(line), key: "rating" },
-      { test: (line) => /5\)\s*Final Verdict/i.test(line), key: "verdict" },
-    ];
+  let activeSection: keyof typeof sections | null = null;
 
-    let activeSection: keyof typeof sections | null = null;
+  for (const rawLine of feedbackText.split("\n")) {
+    const line = rawLine.trim();
+    if (!line) continue;
 
-    for (const rawLine of feedbackText.split("\n")) {
-      const line = rawLine.trim();
-      if (!line) continue;
-
-      const normalizedLine = line.replace(/^\*\*|\*\*$/g, "").trim();
-      const matchedHeading = headingMatchers.find(({ test }) => test(normalizedLine));
-      if (matchedHeading) {
-        activeSection = matchedHeading.key;
-        continue;
-      }
-
-      if (!activeSection) continue;
-
-      const cleanedLine = line.replace(/^[-*]\s*/, "").trim();
-      sections[activeSection].push(cleanedLine);
+    const normalizedLine = line.replace(/^\*\*|\*\*$/g, "").trim();
+    const matchedHeading = headingMatchers.find(({ test }) => test(normalizedLine));
+    if (matchedHeading) {
+      activeSection = matchedHeading.key;
+      continue;
     }
 
-    const ratingMatch = sections.rating.join(" ").match(/Rating:\s*([^\n]+)/i);
+    if (!activeSection) continue;
+
+    const cleanedLine = line.replace(/^[-*]\s*/, "").trim();
+    sections[activeSection].push(cleanedLine);
+  }
+
+  const ratingMatch = sections.rating.join(" ").match(/Rating:\s*([^\n]+)/i);
 
   return {
-      strengths: sections.strengths,
-      gaps: sections.gaps,
-      depthAssessment: sections.depthAssessment.join(" ").trim(),
+    strengths: sections.strengths,
+    gaps: sections.gaps,
+    depthAssessment: sections.depthAssessment.join(" ").trim(),
     rating: ratingMatch?.[1]?.trim() ?? "N/A",
-      verdict: sections.verdict.join(" ").trim(),
+    verdict: sections.verdict.join(" ").trim(),
   };
 }
 
@@ -86,6 +82,7 @@ function App() {
   const [answer, setAnswer] = useState("");
   const [answers, setAnswers] = useState<AnswerEntry[]>([]);
   const [topics, setTopics] = useState<string[]>([]);
+  const [currentQuestionAudioUrl, setCurrentQuestionAudioUrl] = useState("");
   const [feedback, setFeedback] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -128,6 +125,7 @@ function App() {
         : await startInterviewWithFile(resumeFile as File);
       setSessionId(data.session_id);
       setCurrentQuestion(data.question);
+      setCurrentQuestionAudioUrl(resolveApiUrl(data.question_audio_url));
       setQuestionIndex(data.question_index);
       setTotalQuestions(data.total_questions);
       setTopics(data.topics ?? []);
@@ -162,9 +160,11 @@ function App() {
         if (data.topics?.length) {
           setTopics(data.topics);
         }
+        setCurrentQuestionAudioUrl("");
         setStage("feedback");
       } else {
         setCurrentQuestion(data.question ?? "");
+        setCurrentQuestionAudioUrl(resolveApiUrl(data.question_audio_url));
         setQuestionIndex(data.question_index ?? questionIndex + 1);
         setTotalQuestions(data.total_questions ?? totalQuestions);
       }
@@ -180,6 +180,7 @@ function App() {
     setSessionId("");
     setResumeFile(null);
     setCurrentQuestion("");
+    setCurrentQuestionAudioUrl("");
     setQuestionIndex(0);
     setTotalQuestions(0);
     setAnswer("");
@@ -239,6 +240,16 @@ function App() {
           <form onSubmit={handleSubmitAnswer} className="panel">
             <p className="progress">{progressLabel}</p>
             <h2>{currentQuestion}</h2>
+
+            {currentQuestionAudioUrl && (
+              <div className="audio-card">
+                <div className="audio-header">
+                  <span className="section-label">Audio Question</span>
+                  <p className="subtle">Press play to listen to the current question.</p>
+                </div>
+                <audio controls src={currentQuestionAudioUrl} className="audio-player" />
+              </div>
+            )}
 
             <label htmlFor="answer">Your Answer</label>
             <textarea

@@ -99,6 +99,25 @@ header h1 {
   gap: 0.7rem;
 }
 
+.audio-card {
+  display: grid;
+  gap: 0.6rem;
+  padding: 0.9rem 1rem;
+  border-radius: 16px;
+  border: 1px solid rgba(133, 95, 59, 0.12);
+  background: linear-gradient(180deg, rgba(255, 250, 245, 0.95), rgba(255, 245, 234, 0.95));
+  box-shadow: 0 10px 24px rgba(133, 95, 59, 0.08);
+}
+
+.audio-header {
+  display: grid;
+  gap: 0.2rem;
+}
+
+.audio-player {
+  width: 100%;
+}
+
 .section-label {
   margin: 0 0 0.3rem;
   text-transform: uppercase;

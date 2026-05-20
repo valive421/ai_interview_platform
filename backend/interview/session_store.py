@@ -12,6 +12,7 @@ class InterviewSession:
     resume_profile: dict[str, list[str]]
     topics: list[str]
     questions: list[str]
+    question_audio_urls: list[str] = field(default_factory=list)
     current_index: int = 0
     answers: list[dict[str, str]] = field(default_factory=list)
 
