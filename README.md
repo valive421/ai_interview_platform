@@ -37,6 +37,8 @@ Response body:
 }
 ```
 
+The frontend auto-plays `question_audio_url` once when each question loads and shows the text as subtitles.
+
 ### POST `/api/answer/`
 Request body:
 ```json
@@ -46,6 +48,11 @@ Request body:
 }
 ```
 
+Alternative multipart/form-data request:
+- `session_id`: interview session id
+- `answer_text`: optional typed answer
+- `answer_audio`: recorded WAV audio file
+
 Response body (next question):
 ```json
 {
@@ -53,7 +60,8 @@ Response body (next question):
   "question": "Next question",
   "question_audio_url": "/media/interview_audio/session/question_2.mp3",
   "question_index": 2,
-  "total_questions": 5
+  "total_questions": 5,
+  "transcript": "Transcribed or typed candidate answer"
 }
 ```
 
@@ -63,7 +71,8 @@ Response body (finished):
   "done": true,
   "feedback": "Strengths... Gaps and Risks... Technical Depth Assessment... Rating: X/10...",
   "topics": ["Python", "Django"],
-  "questions_answered": 5
+  "questions_answered": 5,
+  "transcript": "Transcribed or typed candidate answer"
 }
 ```
 
@@ -112,3 +121,4 @@ Open `http://localhost:5173`.
 - Interview generation and final feedback rely entirely on Gemini responses (no local fallback question or feedback templates).
 - Resume input supports pasted text plus `.txt` and `.pdf` uploads.
 - Question audio is generated in the backend as MP3 files and served from Django's `/media/` path.
+- Candidate answers can be typed or recorded in-browser as WAV audio, which the backend transcribes before processing.

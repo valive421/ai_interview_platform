@@ -13,6 +13,7 @@ from .gemini_client import (
 )
 from .resume_parser import ResumeParsingError, extract_resume_text_from_upload
 from .session_store import InterviewSession, session_store
+from .transcription import AnswerTranscriptionError, transcribe_answer_audio
 from .voice import VoiceGenerationError, generate_question_audio
 
 
@@ -102,11 +103,27 @@ def start_interview(request):
 @api_view(["POST"])
 def answer(request):
     session_id = str(request.data.get("session_id", "")).strip()
-    candidate_answer = str(request.data.get("answer", "")).strip()
+    candidate_answer = str(request.data.get("answer", request.data.get("answer_text", ""))).strip()
+    answer_audio = request.FILES.get("answer_audio")
 
-    if not session_id or not candidate_answer:
+    if not session_id:
         return Response(
-            {"error": "session_id and answer are required."},
+            {"error": "session_id is required."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if not candidate_answer and answer_audio:
+        try:
+            candidate_answer = transcribe_answer_audio(answer_audio)
+        except AnswerTranscriptionError as exc:
+            return Response(
+                {"error": "Failed to transcribe candidate audio.", "details": str(exc)},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+    if not candidate_answer:
+        return Response(
+            {"error": "Provide answer text or answer_audio."},
             status=status.HTTP_400_BAD_REQUEST,
         )
 
@@ -136,6 +153,7 @@ def answer(request):
                 else None,
                 "question_index": session.current_index + 1,
                 "total_questions": len(session.questions),
+                "transcript": candidate_answer,
             }
         )
 
@@ -160,5 +178,6 @@ def answer(request):
             "feedback": feedback,
             "topics": session.topics,
             "questions_answered": len(session.answers),
+            "transcript": candidate_answer,
         }
     )

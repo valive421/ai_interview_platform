@@ -16,6 +16,7 @@ export type AnswerResponse = {
   feedback?: string;
   topics?: string[];
   questions_answered?: number;
+  transcript?: string;
 };
 
 const API_BASE_URL =
@@ -71,12 +72,28 @@ export async function startInterviewWithFile(file: File): Promise<StartInterview
   return parseResponse<StartInterviewResponse>(response);
 }
 
-export function submitAnswer(
+export async function submitAnswer(
   sessionId: string,
-  answer: string
+  answerText: string,
+  answerAudioFile?: File | null
 ): Promise<AnswerResponse> {
+  if (answerAudioFile) {
+    const formData = new FormData();
+    formData.append("session_id", sessionId);
+    if (answerText) {
+      formData.append("answer_text", answerText);
+    }
+    formData.append("answer_audio", answerAudioFile);
+
+    const response = await fetch(`${API_BASE_URL}/api/answer/`, {
+      method: "POST",
+      body: formData,
+    });
+    return parseResponse<AnswerResponse>(response);
+  }
+
   return postJson<AnswerResponse>("/api/answer/", {
     session_id: sessionId,
-    answer,
+    answer: answerText,
   });
 }

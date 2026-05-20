@@ -1,10 +1,11 @@
-import { ChangeEvent, FormEvent, useMemo, useState } from "react";
+import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   resolveApiUrl,
   startInterview,
   startInterviewWithFile,
   submitAnswer,
 } from "./api";
+import { startWavRecording, type RecordingSession } from "./voice";
 
 type Stage = "resume" | "interview" | "feedback";
 
@@ -20,6 +21,21 @@ type FeedbackSection = {
   rating: string;
   verdict: string;
 };
+
+function normalizeFeedbackText(value: string) {
+  return value
+    .replace(/\*/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/\s+([,.;:!?])/g, "$1")
+    .trim();
+}
+
+function pushUniqueLine(lines: string[], value: string) {
+  const cleanedValue = normalizeFeedbackText(value);
+  if (!cleanedValue) return;
+  if (lines[lines.length - 1] === cleanedValue) return;
+  lines.push(cleanedValue);
+}
 
 function parseFeedback(feedbackText: string): FeedbackSection {
   const sections = {
@@ -44,11 +60,10 @@ function parseFeedback(feedbackText: string): FeedbackSection {
   let activeSection: keyof typeof sections | null = null;
 
   for (const rawLine of feedbackText.split("\n")) {
-    const line = rawLine.trim();
+    const line = normalizeFeedbackText(rawLine);
     if (!line) continue;
 
-    const normalizedLine = line.replace(/^\*\*|\*\*$/g, "").trim();
-    const matchedHeading = headingMatchers.find(({ test }) => test(normalizedLine));
+    const matchedHeading = headingMatchers.find(({ test }) => test(line));
     if (matchedHeading) {
       activeSection = matchedHeading.key;
       continue;
@@ -56,18 +71,21 @@ function parseFeedback(feedbackText: string): FeedbackSection {
 
     if (!activeSection) continue;
 
-    const cleanedLine = line.replace(/^[-*]\s*/, "").trim();
-    sections[activeSection].push(cleanedLine);
+    const cleanedLine = line.replace(/^[-•\d.)\s]+/, "").trim();
+    pushUniqueLine(sections[activeSection], cleanedLine);
   }
 
-  const ratingMatch = sections.rating.join(" ").match(/Rating:\s*([^\n]+)/i);
+  const ratingMatch = feedbackText.match(/(?:^|\b)Rating\s*[:\-]?\s*([0-9]+(?:\.[0-9]+)?\s*\/\s*10|[0-9]+(?:\.[0-9]+)?\s*\/\s*10|[0-9]+(?:\.[0-9]+)?)/i);
+  const extractedRating = ratingMatch?.[1]?.replace(/\s+/g, "") ?? "N/A";
+
+  const cleanSection = (items: string[]) => items.filter((item, index) => item && items.indexOf(item) === index);
 
   return {
-    strengths: sections.strengths,
-    gaps: sections.gaps,
-    depthAssessment: sections.depthAssessment.join(" ").trim(),
-    rating: ratingMatch?.[1]?.trim() ?? "N/A",
-    verdict: sections.verdict.join(" ").trim(),
+    strengths: cleanSection(sections.strengths),
+    gaps: cleanSection(sections.gaps),
+    depthAssessment: cleanSection(sections.depthAssessment).join(" ").trim(),
+    rating: extractedRating,
+    verdict: cleanSection(sections.verdict).join(" ").trim(),
   };
 }
 
@@ -83,16 +101,54 @@ function App() {
   const [answers, setAnswers] = useState<AnswerEntry[]>([]);
   const [topics, setTopics] = useState<string[]>([]);
   const [currentQuestionAudioUrl, setCurrentQuestionAudioUrl] = useState("");
+  const [currentQuestionPlayed, setCurrentQuestionPlayed] = useState("");
+  const [candidateAudioFile, setCandidateAudioFile] = useState<File | null>(null);
+  const [candidateAudioUrl, setCandidateAudioUrl] = useState("");
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingError, setRecordingError] = useState("");
   const [feedback, setFeedback] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const recordingSessionRef = useRef<RecordingSession | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const autoRecordQuestionRef = useRef("");
 
   const feedbackSummary = useMemo(() => parseFeedback(feedback), [feedback]);
+  const sanitizedFeedback = useMemo(() => normalizeFeedbackText(feedback), [feedback]);
 
-  const progressLabel = useMemo(() => {
-    if (!totalQuestions || !questionIndex) return "";
-    return `Question ${questionIndex} of ${totalQuestions}`;
-  }, [questionIndex, totalQuestions]);
+  useEffect(() => {
+    if (!currentQuestionAudioUrl) return;
+    if (currentQuestionPlayed === currentQuestionAudioUrl) return;
+
+    const audio = audioRef.current;
+    if (!audio) return;
+
+    audio.currentTime = 0;
+    audio.play().catch(() => undefined);
+    setCurrentQuestionPlayed(currentQuestionAudioUrl);
+  }, [currentQuestionAudioUrl, currentQuestionPlayed]);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+
+    const handleAudioEnd = () => {
+      if (stage === "interview" && !isRecording) {
+        void startRecording();
+      }
+    };
+
+    audio.addEventListener("ended", handleAudioEnd);
+    return () => audio.removeEventListener("ended", handleAudioEnd);
+  }, [stage, isRecording]);
+  useEffect(() => {
+    return () => {
+      if (candidateAudioUrl) {
+        URL.revokeObjectURL(candidateAudioUrl);
+      }
+      recordingSessionRef.current?.cancel().catch(() => undefined);
+    };
+  }, [candidateAudioUrl]);
 
   const onFileUpload = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -106,6 +162,61 @@ function App() {
       setResumeText(text);
     } else {
       setResumeText("");
+    }
+  };
+
+  const startRecording = async () => {
+    if (recordingSessionRef.current || isRecording) return;
+
+    setRecordingError("");
+    try {
+      if (candidateAudioUrl) {
+        URL.revokeObjectURL(candidateAudioUrl);
+        setCandidateAudioUrl("");
+        setCandidateAudioFile(null);
+      }
+
+      recordingSessionRef.current = await startWavRecording();
+      setIsRecording(true);
+    } catch (err) {
+      setIsRecording(false);
+      recordingSessionRef.current = null;
+      setRecordingError(err instanceof Error ? err.message : "Could not start recording.");
+    }
+  };
+
+  const finishRecording = async (): Promise<File | null> => {
+    setRecordingError("");
+    const session = recordingSessionRef.current;
+    if (!session) {
+      return candidateAudioFile;
+    }
+
+    try {
+      const file = await session.stop();
+      const url = URL.createObjectURL(file);
+      setCandidateAudioFile(file);
+      setCandidateAudioUrl(url);
+      setIsRecording(false);
+      recordingSessionRef.current = null;
+      return file;
+    } catch (err) {
+      setIsRecording(false);
+      recordingSessionRef.current = null;
+      setRecordingError(err instanceof Error ? err.message : "Could not stop recording.");
+      return null;
+    }
+  };
+
+  const cancelRecording = async () => {
+    setRecordingError("");
+    await recordingSessionRef.current?.cancel().catch(() => undefined);
+    recordingSessionRef.current = null;
+    setIsRecording(false);
+    setCandidateAudioFile(null);
+    if (candidateAudioUrl) {
+      URL.revokeObjectURL(candidateAudioUrl);
+      setCandidateAudioUrl("");
     }
   };
 
@@ -126,11 +237,15 @@ function App() {
       setSessionId(data.session_id);
       setCurrentQuestion(data.question);
       setCurrentQuestionAudioUrl(resolveApiUrl(data.question_audio_url));
+      setCurrentQuestionPlayed("");
+      autoRecordQuestionRef.current = "";
       setQuestionIndex(data.question_index);
       setTotalQuestions(data.total_questions);
       setTopics(data.topics ?? []);
       setAnswers([]);
       setAnswer("");
+      setCandidateAudioFile(null);
+      setCandidateAudioUrl("");
       setStage("interview");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to start interview.");
@@ -139,21 +254,24 @@ function App() {
     }
   };
 
-  const handleSubmitAnswer = async (event: FormEvent) => {
-    event.preventDefault();
-    setError("");
-
-    if (!answer.trim()) {
-      setError("Please enter an answer before submitting.");
-      return;
-    }
-
+  const submitCandidateAnswer = async (submittedText: string, audioFile?: File | null) => {
     setLoading(true);
     try {
-      const submittedAnswer = answer.trim();
-      const data = await submitAnswer(sessionId, submittedAnswer);
-      setAnswers((prev) => [...prev, { question: currentQuestion, answer: submittedAnswer }]);
+      const data = await submitAnswer(sessionId, submittedText, audioFile ?? null);
+      setAnswers((prev) => [
+        ...prev,
+        {
+          question: currentQuestion,
+          answer: data.transcript ?? submittedText ?? "[Audio response]",
+        },
+      ]);
       setAnswer("");
+      if (candidateAudioUrl) {
+        URL.revokeObjectURL(candidateAudioUrl);
+      }
+      setCandidateAudioFile(null);
+      setCandidateAudioUrl("");
+      setRecordingError("");
 
       if (data.done) {
         setFeedback(data.feedback ?? "Interview complete.");
@@ -165,6 +283,8 @@ function App() {
       } else {
         setCurrentQuestion(data.question ?? "");
         setCurrentQuestionAudioUrl(resolveApiUrl(data.question_audio_url));
+        setCurrentQuestionPlayed("");
+        autoRecordQuestionRef.current = "";
         setQuestionIndex(data.question_index ?? questionIndex + 1);
         setTotalQuestions(data.total_questions ?? totalQuestions);
       }
@@ -175,17 +295,52 @@ function App() {
     }
   };
 
+  const handleSubmitTextAnswer = async (event: FormEvent) => {
+    event.preventDefault();
+    setError("");
+
+    const submittedText = answer.trim();
+    if (!submittedText) {
+      setError("Please type an answer before submitting text.");
+      return;
+    }
+
+    if (isRecording) {
+      await cancelRecording();
+    }
+
+    await submitCandidateAnswer(submittedText, null);
+  };
+
+  const handleSubmitAudioAnswer = async () => {
+    setError("");
+
+    const audioFile = await finishRecording();
+    if (!audioFile) {
+      setError("No recorded audio available to submit.");
+      return;
+    }
+
+    await submitCandidateAnswer(answer.trim(), audioFile);
+  };
+
   const resetFlow = () => {
     setStage("resume");
     setSessionId("");
     setResumeFile(null);
     setCurrentQuestion("");
     setCurrentQuestionAudioUrl("");
+    setCurrentQuestionPlayed("");
+    autoRecordQuestionRef.current = "";
     setQuestionIndex(0);
     setTotalQuestions(0);
     setAnswer("");
     setAnswers([]);
     setTopics([]);
+    setCandidateAudioFile(null);
+    setCandidateAudioUrl("");
+    setIsRecording(false);
+    setRecordingError("");
     setFeedback("");
     setError("");
   };
@@ -200,7 +355,7 @@ function App() {
           <p className="subtle">Resume-tailored interview questions powered by Gemini.</p>
         </header>
 
-        {topics.length > 0 && (
+        {topics.length > 0 && stage !== "interview" && (
           <section className="topics">
             {topics.map((topic) => (
               <span key={topic}>{topic}</span>
@@ -237,32 +392,55 @@ function App() {
         )}
 
         {stage === "interview" && (
-          <form onSubmit={handleSubmitAnswer} className="panel">
-            <p className="progress">{progressLabel}</p>
-            <h2>{currentQuestion}</h2>
-
-            {currentQuestionAudioUrl && (
-              <div className="audio-card">
-                <div className="audio-header">
-                  <span className="section-label">Audio Question</span>
-                  <p className="subtle">Press play to listen to the current question.</p>
+          <form onSubmit={handleSubmitTextAnswer} className="interview-panel">
+            <div className="question-section">
+              <h2 className="question-text">{currentQuestion}</h2>
+              {currentQuestionAudioUrl && (
+                <div className="audio-player-container">
+                  <audio
+                    ref={audioRef}
+                    src={currentQuestionAudioUrl}
+                    className="audio-player"
+                    controls
+                  />
                 </div>
-                <audio controls src={currentQuestionAudioUrl} className="audio-player" />
+              )}
+            </div>
+
+            <div className="answer-section">
+              <label htmlFor="answer" className="answer-label">
+                Your Answer
+              </label>
+              <textarea
+                id="answer"
+                value={answer}
+                onChange={(e) => setAnswer(e.target.value)}
+                placeholder="Type or speak your answer..."
+                className="answer-input"
+              />
+              {isRecording && <div className="recording-indicator">Recording in progress</div>}
+              
+              <div className="button-group">
+                <button
+                  type="button"
+                  onClick={handleSubmitAudioAnswer}
+                  className="btn btn-audio"
+                  disabled={loading || !isRecording}
+                >
+                  Submit Audio
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-text"
+                  disabled={loading}
+                >
+                  Submit Text
+                </button>
               </div>
-            )}
 
-            <label htmlFor="answer">Your Answer</label>
-            <textarea
-              id="answer"
-              value={answer}
-              onChange={(e) => setAnswer(e.target.value)}
-              placeholder="Type your answer..."
-              rows={6}
-            />
-
-            <button type="submit" disabled={loading}>
-              {loading ? "Submitting..." : "Submit Answer"}
-            </button>
+              {recordingError && <p className="error">{recordingError}</p>}
+              {error && <p className="error">{error}</p>}
+            </div>
           </form>
         )}
 
@@ -299,7 +477,7 @@ function App() {
                   {feedbackSummary.strengths.length > 0 ? (
                     feedbackSummary.strengths.map((item) => <li key={item}>{item}</li>)
                   ) : (
-                    <li>{feedback}</li>
+                    <li>{sanitizedFeedback || "No strengths text was parsed."}</li>
                   )}
                 </ul>
               </article>
@@ -317,12 +495,12 @@ function App() {
 
               <article className="result-card span-2">
                 <h3>Technical Depth Assessment</h3>
-                <p>{feedbackSummary.depthAssessment || feedback}</p>
+                <p>{feedbackSummary.depthAssessment || sanitizedFeedback || "No technical depth text was parsed."}</p>
               </article>
 
               <article className="result-card span-2">
                 <h3>Final Verdict</h3>
-                <p>{feedbackSummary.verdict || feedback}</p>
+                <p>{feedbackSummary.verdict || sanitizedFeedback || "No verdict text was parsed."}</p>
               </article>
             </div>
 
