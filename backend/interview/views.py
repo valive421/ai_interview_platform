@@ -1,0 +1,147 @@
+from __future__ import annotations
+
+import uuid
+
+from rest_framework import status
+from rest_framework.decorators import api_view
+from rest_framework.response import Response
+
+from .gemini_client import (
+    GeminiClient,
+    GeminiClientError,
+    build_topics_from_profile,
+)
+from .resume_parser import ResumeParsingError, extract_resume_text_from_upload
+from .session_store import InterviewSession, session_store
+
+
+@api_view(["GET"])
+def health(_request):
+    return Response({"status": "ok"})
+
+
+@api_view(["POST"])
+def start_interview(request):
+    resume_text = str(request.data.get("resume_text", "")).strip()
+    if not resume_text:
+        uploaded_resume = request.FILES.get("resume_file")
+        if uploaded_resume:
+            try:
+                resume_text = extract_resume_text_from_upload(uploaded_resume)
+            except ResumeParsingError as exc:
+                return Response(
+                    {"error": str(exc)},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+    if not resume_text:
+        return Response(
+            {"error": "Provide resume_text or upload resume_file (.txt/.pdf)."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    topics: list[str] = []
+    question_count = 5
+
+    try:
+        client = GeminiClient()
+        profile = client.extract_resume_profile(resume_text)
+        topics = build_topics_from_profile(profile)
+        if not topics:
+            raise GeminiClientError(
+                "Gemini returned an empty profile. Please provide a more detailed resume."
+            )
+
+        questions = client.generate_questions(profile, question_count)
+        if len(questions) != question_count:
+            raise GeminiClientError("Unexpected number of generated questions.")
+    except Exception as exc:
+        return Response(
+            {
+                "error": "Failed to generate interview from Gemini.",
+                "details": str(exc),
+            },
+            status=status.HTTP_502_BAD_GATEWAY,
+        )
+
+    session_id = str(uuid.uuid4())
+    session = InterviewSession(
+        session_id=session_id,
+        resume_text=resume_text,
+        resume_profile=profile,
+        topics=topics,
+        questions=questions,
+    )
+    session_store.create(session)
+
+    return Response(
+        {
+            "session_id": session_id,
+            "question": questions[0],
+            "question_index": 1,
+            "total_questions": len(questions),
+            "topics": topics,
+        }
+    )
+
+
+@api_view(["POST"])
+def answer(request):
+    session_id = str(request.data.get("session_id", "")).strip()
+    candidate_answer = str(request.data.get("answer", "")).strip()
+
+    if not session_id or not candidate_answer:
+        return Response(
+            {"error": "session_id and answer are required."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    session = session_store.get(session_id)
+    if not session:
+        return Response(
+            {"error": "Invalid session_id."},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+
+    if session.current_index >= len(session.questions):
+        return Response(
+            {"done": True, "feedback": "Interview already completed for this session."}
+        )
+
+    current_question = session.questions[session.current_index]
+    session.answers.append({"question": current_question, "answer": candidate_answer})
+    session.current_index += 1
+
+    if session.current_index < len(session.questions):
+        return Response(
+            {
+                "done": False,
+                "question": session.questions[session.current_index],
+                "question_index": session.current_index + 1,
+                "total_questions": len(session.questions),
+            }
+        )
+
+    try:
+        feedback = GeminiClient().generate_feedback(
+            session.answers,
+            session.resume_profile,
+            session.topics,
+        )
+    except Exception as exc:
+        return Response(
+            {
+                "error": "Failed to generate final feedback from Gemini.",
+                "details": str(exc),
+            },
+            status=status.HTTP_502_BAD_GATEWAY,
+        )
+
+    return Response(
+        {
+            "done": True,
+            "feedback": feedback,
+            "topics": session.topics,
+            "questions_answered": len(session.answers),
+        }
+    )
